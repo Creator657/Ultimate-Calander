@@ -1,0 +1,37 @@
+name: Run Mega Calendar Scraper
+
+on:
+  schedule:
+    # Runs automatically every day at 06:00 UTC
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    # Adds a "Run workflow" button so you can run it immediately anytime
+
+permissions:
+  contents: write
+
+jobs:
+  update-calendar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install required libraries
+        run: pip install requests beautifulsoup4 icalendar
+
+      - name: Run scraper.py
+        run: python scraper.py
+
+      - name: Save updated gaming.ics to repository
+        run: |
+          git config user.name "Mega Calendar Bot"
+          git config user.email "bot@https://github.com"
+          git add gaming.ics
+          git commit -m "Update gaming.ics" || exit 0
+          git push
