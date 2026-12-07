@@ -8,27 +8,22 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; MegaGamingCalendarBot/1.0; +https://github.com)"
 }
 
-# All websites & mode endpoints the scraper checks
-SOURCES = {
-    "mc_bedrock": "https://minecraft.wiki",
-    "fn_br": ("Battle Royale / Infinite", "https://fortnite.gg/season-countdown"),
-    "fn_og": ("Fortnite OG", "https://fortnite.gg"),
-    "fn_festival": ("Fortnite Festival", "https://fortnite.gg"),
-    "fn_lego": ("LEGO Fortnite", "https://fortnite.gg"),
-    "fn_fortzone": "https://www.fortzone.gg/countdown",
-    "fn_wiki_api": "https://fandom.com",
-}
+# Only keep events from the last 14 days onward so ancient history doesn't clutter your calendar
+CUTOFF_DAYS = 14
+
 
 def fetch_minecraft_bedrock():
-    """Fetches Minecraft Bedrock Edition releases & game drops from Minecraft Wiki."""
+    """Fetches recent and upcoming Minecraft Bedrock Edition releases from Minecraft Wiki."""
     events = []
+    cutoff_date = datetime.now(timezone.utc).date() - timedelta(days=CUTOFF_DAYS)
+
     params = {
         "action": "parse",
         "page": "Bedrock_Edition_version_history",
         "prop": "text",
         "format": "json"
     }
-    resp = requests.get(SOURCES["mc_bedrock"], params=params, headers=HEADERS, timeout=15)
+    resp = requests.get("https://minecraft.wiki", params=params, headers=HEADERS, timeout=15)
     resp.raise_for_status()
     html = resp.json()["parse"]["text"]["*"]
     soup = BeautifulSoup(html, "html.parser")
@@ -58,140 +53,146 @@ def fetch_minecraft_bedrock():
         except ValueError:
             continue
 
+        if release_dt < cutoff_date:
+            continue
+
         seen_versions.add(version_label)
         slug = re.sub(r"[^a-z0-9]+", "-", version_label.lower()).strip("-")
 
         events.append({
             "uid": f"mc-bedrock-{slug}@megacalendar",
-            "title": f"Minecraft Bedrock {version_label}",
+            "title": f"Minecraft Bedrock {version_label} Release",
             "start": release_dt,
             "end": release_dt + timedelta(days=1),
-            "description": f"Minecraft: Bedrock Edition {version_label} release.\nSource: minecraft.wiki"
+            "description": (
+                f"Game: Minecraft: Bedrock Edition\n"
+                f"Update: {version_label}\n"
+                f"Source: https://minecraft.wiki"
+            )
         })
-
-        if len(seen_versions) >= 20:
-            break
 
     return events
 
-def parse_fngg_mode_page(mode_label, url):
-    """Scrapes season/pass start and end dates from a fortnite.gg mode countdown page."""
-    events = []
+
+def fetch_fortnite_seasons():
+    """Scrapes active and upcoming Fortnite seasons across BR, OG, LEGO, and Festival."""
+    url = "https://fortnite.gg"
     resp = requests.get(url, headers=HEADERS, timeout=15)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
-    text = soup.get_text("\n")
 
-    # Matches season/pass ranges like: "Season 1 Dec 5, 2026 – Mar 3, 2027" or "Season 16 Aug 20 – Nov 1, 2026"
-    range_pattern = re.compile(
-        r"((?:Season|Pass|Chapter)\s+[A-Za-z0-9:\s-]+?)\s+([A-Z][a-z]{2}\s+\d{1,2}(?:,\s*\d{4})?)\s*[–-]\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})"
-    )
-
+    cutoff_date = datetime.now(timezone.utc).date() - timedelta(days=CUTOFF_DAYS)
+    events = []
     seen_uids = set()
-    for match in range_pattern.finditer(text):
-        season_name, start_str, end_str = match.groups()
-        season_name = " ".join(season_name.split())
-        if len(season_name) > 40:
-            continue
 
-        try:
-            end_dt = datetime.strptime(end_str.strip(), "%b %d, %Y").date()
-            if "," not in start_str:
-                start_str = f"{start_str.strip()}, {end_dt.year}"
-            start_dt = datetime.strptime(start_str.strip(), "%b %d, %Y").date()
-        except ValueError:
-            continue
+    current_mode = "Fortnite BR"
+    current_chapter = ""
 
-        mode_slug = re.sub(r"[^a-z0-9]+", "-", mode_label.lower()).strip("-")
-        season_slug = re.sub(r"[^a-z0-9]+", "-", season_name.lower()).strip("-")
+    # Walk through page elements in document order to track mode and chapter sections accurately
+    for el in soup.find_all(["h2", "h3", "h4"]):
+        text = " ".join(el.get_text(" ", strip=True).split())
 
-        start_uid = f"fn-{mode_slug}-{season_slug}-start-{start_dt}@megacalendar"
-        end_uid = f"fn-{mode_slug}-{season_slug}-end-{end_dt}@megacalendar"
+        if el.name == "h2":
+            if "LEGO" in text:
+                current_mode = "LEGO Fortnite"
+                current_chapter = ""
+            elif "All seasons" in text:
+                # fortnite.gg lists sections in order: Battle Royale -> OG -> LEGO -> Festival
+                if current_mode == "Fortnite BR":
+                    current_mode = "Fortnite OG"
+                elif current_mode == "LEGO Fortnite":
+                    current_mode = "Fortnite Festival"
+                current_chapter = ""
 
-        if start_uid not in seen_uids:
-            seen_uids.add(start_uid)
-            events.append({
-                "uid": start_uid,
-                "title": f"[{mode_label}] {season_name} Starts",
-                "start": start_dt,
-                "end": start_dt + timedelta(days=1),
-                "description": f"{mode_label} - {season_name} launch date.\nSource: {url}"
-            })
+        elif el.name == "h3":
+            if text.startswith("Chapter"):
+                current_chapter = text
 
-        if end_uid not in seen_uids:
-            seen_uids.add(end_uid)
-            events.append({
-                "uid": end_uid,
-                "title": f"[{mode_label}] {season_name} Ends",
-                "start": end_dt,
-                "end": end_dt + timedelta(days=1),
-                "description": f"{mode_label} - {season_name} scheduled end date.\nSource: {url}"
-            })
+        elif el.name == "h4":
+            season_name = text
+            parent = el.parent
+            if not parent:
+                continue
+
+            card_text = " ".join(parent.get_text(" ", strip=True).split())
+            date_match = re.search(
+                r"([A-Z][a-z]{2}\s+\d{1,2}(?:,\s*\d{4})?)\s*[–-]\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})",
+                card_text
+            )
+            if not date_match:
+                continue
+
+            start_str, end_str = date_match.groups()
+            try:
+                end_dt = datetime.strptime(end_str.strip(), "%b %d, %Y").date()
+                if "," not in start_str:
+                    start_str = f"{start_str.strip()}, {end_dt.year}"
+                start_dt = datetime.strptime(start_str.strip(), "%b %d, %Y").date()
+
+                # Fix year rollover when a season starts in Nov/Dec and ends in Jan-Mar
+                if start_dt > end_dt:
+                    start_dt = start_dt.replace(year=end_dt.year - 1)
+            except ValueError:
+                continue
+
+            full_season = f"{current_chapter} {season_name}".strip() if current_chapter else season_name
+            mode_slug = re.sub(r"[^a-z0-9]+", "-", current_mode.lower()).strip("-")
+            season_slug = re.sub(r"[^a-z0-9]+", "-", full_season.lower()).strip("-")
+
+            # Add Season Launch Event
+            if start_dt >= cutoff_date:
+                start_uid = f"fn-{mode_slug}-{season_slug}-start-{start_dt}@megacalendar"
+                if start_uid not in seen_uids:
+                    seen_uids.add(start_uid)
+                    events.append({
+                        "uid": start_uid,
+                        "title": f"{current_mode}: {full_season} Launches",
+                        "start": start_dt,
+                        "end": start_dt + timedelta(days=1),
+                        "description": (
+                            f"Mode: {current_mode}\n"
+                            f"Season: {full_season}\n"
+                            f"Scheduled End: {end_dt.strftime('%b %d, %Y')}\n"
+                            f"Source: {url}"
+                        )
+                    })
+
+            # Add Season End Event
+            if end_dt >= cutoff_date:
+                end_uid = f"fn-{mode_slug}-{season_slug}-end-{end_dt}@megacalendar"
+                if end_uid not in seen_uids:
+                    seen_uids.add(end_uid)
+                    events.append({
+                        "uid": end_uid,
+                        "title": f"{current_mode}: {full_season} Ends",
+                        "start": end_dt,
+                        "end": end_dt + timedelta(days=1),
+                        "description": (
+                            f"Mode: {current_mode}\n"
+                            f"Season: {full_season}\n"
+                            f"Started: {start_dt.strftime('%b %d, %Y')}\n"
+                            f"Source: {url}"
+                        )
+                    })
 
     return events
 
-def fetch_all_fortnite_modes():
-    """Fetches dates across Battle Royale/Infinite, OG, Festival, LEGO, and Reload."""
-    all_fn_events = []
-
-    # 1. Scrape dedicated fortnite.gg countdown pages for each core mode
-    for key in ["fn_br", "fn_og", "fn_festival", "fn_lego"]:
-        mode_label, url = SOURCES[key]
-        try:
-            all_fn_events.extend(parse_fngg_mode_page(mode_label, url))
-        except Exception as e:
-            print(f"Warning: {mode_label} fetch failed on {url}: {e}")
-
-    # 2. Check Fortnite Wiki API for Reload & Battle Royale season history tables
-    try:
-        params = {
-            "action": "parse",
-            "page": "Seasons",
-            "prop": "text",
-            "format": "json"
-        }
-        resp = requests.get(SOURCES["fn_wiki_api"], params=params, headers=HEADERS, timeout=15)
-        if resp.status_code == 200:
-            html = resp.json()["parse"]["text"]["*"]
-            soup = BeautifulSoup(html, "html.parser")
-            date_pair = re.compile(
-                r"([A-Z][a-z]+\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})\s*[—–-]\s*([A-Z][a-z]+\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})"
-            )
-            for row in soup.select("table.wikitable tr")[-8:]:
-                cells = [c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])]
-                if len(cells) < 3:
-                    continue
-                row_text = " ".join(cells)
-                m = date_pair.search(row_text)
-                if m:
-                    clean_end = re.sub(r"(\d+)(?:st|nd|rd|th)", r"\1", m.group(2)).replace(",", "")
-                    try:
-                        end_dt = datetime.strptime(clean_end.strip(), "%B %d %Y").date()
-                        season_title = cells[0][:35]
-                        slug = re.sub(r"[^a-z0-9]+", "-", season_title.lower()).strip("-")
-                        all_fn_events.append({
-                            "uid": f"fn-wiki-{slug}-end-{end_dt}@megacalendar",
-                            "title": f"[Fortnite Wiki] {season_title} Ends",
-                            "start": end_dt,
-                            "end": end_dt + timedelta(days=1),
-                            "description": f"Verified via Fortnite Wiki.\nSource: https://fortnite.fandom.com/wiki/Seasons"
-                        })
-                    except ValueError:
-                        pass
-    except Exception as e:
-        print(f"Warning: Fortnite Wiki API fallback failed: {e}")
-
-    return all_fn_events
 
 def build_ics(events, filename="gaming.ics"):
-    """Generates the .ics calendar file."""
+    """Generates a clean, RFC-5545 compliant .ics calendar file."""
     cal = Calendar()
     cal.add("prodid", "-//Mega Gaming Calendar//EN")
     cal.add("version", "2.0")
+    cal.add("calscale", "GREGORIAN")
+    cal.add("method", "PUBLISH")
     cal.add("x-wr-calname", "Mega Gaming Calendar")
+    cal.add("x-wr-caldesc", "Automated Fortnite and Minecraft release schedule")
 
     now = datetime.now(timezone.utc)
     seen = set()
+
+    # Sort chronologically so the .ics file is clean and easy to inspect
+    events.sort(key=lambda e: (e["start"], e["title"]))
 
     for item in events:
         if item["uid"] in seen:
@@ -205,10 +206,14 @@ def build_ics(events, filename="gaming.ics"):
         event.add("dtend", item["end"])
         event.add("dtstamp", now)
         event.add("description", item["description"])
+        event.add("transp", "TRANSPARENT")  # Marks events as "Free" so they don't block your schedule
         cal.add_component(event)
 
     with open(filename, "wb") as f:
         f.write(cal.to_ical())
+
+    print(f"Generated {filename} with {len(seen)} upcoming/recent events.")
+
 
 if __name__ == "__main__":
     all_events = []
@@ -216,9 +221,11 @@ if __name__ == "__main__":
     try:
         all_events.extend(fetch_minecraft_bedrock())
     except Exception as e:
-        print(f"Minecraft Bedrock error: {e}")
+        print(f"Minecraft Bedrock fetch failed: {e}")
 
-    all_events.extend(fetch_all_fortnite_modes())
+    try:
+        all_events.extend(fetch_fortnite_seasons())
+    except Exception as e:
+        print(f"Fortnite fetch failed: {e}")
 
     build_ics(all_events)
-    print(f"Saved {len(all_events)} total events to gaming.ics")
