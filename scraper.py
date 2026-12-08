@@ -40,19 +40,25 @@ def fetch_minecraft(logs):
     )
 
     drops_found = 0
-    # Check every list item / paragraph / block for "... is announced for Month DD, YYYY"
-    for block in soup_main.find_all(["li", "p", "div"]):
-        txt = " ".join(block.get_text(" ", strip=True).split())
-        if len(txt) > 250 or "is announced for" not in txt:
-            continue
+    for b in soup_main.find_all(["b", "strong"]):
+        name = b.get_text(" ", strip=True)
+        # Check the text immediately following the bold drop name
+        next_txt = ""
+        for sib in b.next_siblings:
+            next_txt += (
+                sib.get_text(" ", strip=True)
+                if hasattr(sib, "get_text")
+                else str(sib)
+            )
+            if len(next_txt) > 80:
+                break
         m = re.search(
-            r"^(.*?)\s+is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
-            txt,
+            r"^\s*is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+            " ".join(next_txt.split()),
         )
         if m:
-            name = m.group(1).strip(" *•-")
             try:
-                dt = datetime.strptime(m.group(2), "%B %d, %Y").date()
+                dt = datetime.strptime(m.group(1), "%B %d, %Y").date()
                 uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
                 if dt >= CUTOFF and uid not in seen:
                     seen.add(uid)
@@ -128,7 +134,7 @@ def fetch_fortnite(logs):
 
     soup = BeautifulSoup(r.text, "html.parser")
     h4_tags = soup.find_all("h4")
-    mode, chap = "Fortnite BR", ""
+    mode, chap, all_seasons_idx = "Fortnite BR", "", 0
 
     for el in soup.find_all(["h2", "h3", "h4"]):
         t = " ".join(el.get_text(" ", strip=True).split())
@@ -136,18 +142,17 @@ def fetch_fortnite(logs):
             if "LEGO" in t:
                 mode, chap = "LEGO Fortnite", ""
             elif "All seasons" in t:
-                mode = (
-                    "Fortnite OG"
-                    if mode == "Fortnite BR"
-                    else (
-                        "Fortnite Festival" if mode == "LEGO Fortnite" else mode
-                    )
-                )
+                all_seasons_idx += 1
+                if all_seasons_idx == 1:
+                    mode = "Fortnite BR"
+                elif all_seasons_idx == 2:
+                    mode = "Fortnite OG"
+                else:
+                    mode = "Fortnite Festival"
                 chap = ""
         elif el.name == "h3" and t.startswith("Chapter"):
             chap = t
         elif el.name == "h4":
-            # Walk up up to 3 ancestor containers to find the date range on the card
             dm = None
             curr = el.parent
             for _ in range(3):
