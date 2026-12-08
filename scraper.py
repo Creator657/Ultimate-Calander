@@ -1,11 +1,14 @@
-import re
 from datetime import datetime, timedelta, timezone
-import requests
+import re
 from bs4 import BeautifulSoup
 from icalendar import Calendar, Event
+import requests
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; MegaGamingCalendarBot/1.0; +https://github.com)"
+    "User-Agent": (
+        "Mozilla/5.0 (compatible; MegaGamingCalendarBot/1.0;"
+        " +https://github.com)"
+    )
 }
 
 # Only keep events from the last 14 days onward so ancient history doesn't clutter your calendar
@@ -15,16 +18,25 @@ CUTOFF_DAYS = 14
 def fetch_minecraft_bedrock():
     """Fetches recent and upcoming Minecraft Bedrock Edition releases from Minecraft Wiki."""
     events = []
-    cutoff_date = datetime.now(timezone.utc).date() - timedelta(days=CUTOFF_DAYS)
+    cutoff_date = datetime.now(timezone.utc).date() - timedelta(
+        days=CUTOFF_DAYS
+    )
 
     params = {
         "action": "parse",
         "page": "Bedrock_Edition_version_history",
         "prop": "text",
-        "format": "json"
+        "format": "json",
     }
-    resp = requests.get("https://minecraft.wiki", params=params, headers=HEADERS, timeout=15)
+
+    resp = requests.get(
+        "https://minecraft.wiki",
+        params=params,
+        headers=HEADERS,
+        timeout=15,
+    )
     resp.raise_for_status()
+
     html = resp.json()["parse"]["text"]["*"]
     soup = BeautifulSoup(html, "html.parser")
 
@@ -36,7 +48,9 @@ def fetch_minecraft_bedrock():
         if len(cells) < 3:
             continue
 
-        ver_match = re.match(r"^(\d+\.\d+(?:\.\d+)?(?:\s*\([^)]+\))?)", cells[0])
+        ver_match = re.match(
+            r"^(\d+\.\d+(?:\.\d+)?(?:\s*\([^)]+\))?)", cells[0]
+        )
         if not ver_match:
             continue
 
@@ -49,7 +63,9 @@ def fetch_minecraft_bedrock():
             continue
 
         try:
-            release_dt = datetime.strptime(date_match.group(1), "%B %d, %Y").date()
+            release_dt = datetime.strptime(
+                date_match.group(1), "%B %d, %Y"
+            ).date()
         except ValueError:
             continue
 
@@ -65,10 +81,10 @@ def fetch_minecraft_bedrock():
             "start": release_dt,
             "end": release_dt + timedelta(days=1),
             "description": (
-                f"Game: Minecraft: Bedrock Edition\n"
+                "Game: Minecraft: Bedrock Edition\n"
                 f"Update: {version_label}\n"
-                f"Source: https://minecraft.wiki"
-            )
+                "Source: https://minecraft.wiki"
+            ),
         })
 
     return events
@@ -79,12 +95,14 @@ def fetch_fortnite_seasons():
     url = "https://fortnite.gg"
     resp = requests.get(url, headers=HEADERS, timeout=15)
     resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
 
-    cutoff_date = datetime.now(timezone.utc).date() - timedelta(days=CUTOFF_DAYS)
+    soup = BeautifulSoup(resp.text, "html.parser")
+    cutoff_date = datetime.now(timezone.utc).date() - timedelta(
+        days=CUTOFF_DAYS
+    )
+
     events = []
     seen_uids = set()
-
     current_mode = "Fortnite BR"
     current_chapter = ""
 
@@ -103,11 +121,9 @@ def fetch_fortnite_seasons():
                 elif current_mode == "LEGO Fortnite":
                     current_mode = "Fortnite Festival"
                 current_chapter = ""
-
         elif el.name == "h3":
             if text.startswith("Chapter"):
                 current_chapter = text
-
         elif el.name == "h4":
             season_name = text
             parent = el.parent
@@ -117,7 +133,7 @@ def fetch_fortnite_seasons():
             card_text = " ".join(parent.get_text(" ", strip=True).split())
             date_match = re.search(
                 r"([A-Z][a-z]{2}\s+\d{1,2}(?:,\s*\d{4})?)\s*[–-]\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})",
-                card_text
+                card_text,
             )
             if not date_match:
                 continue
@@ -127,7 +143,9 @@ def fetch_fortnite_seasons():
                 end_dt = datetime.strptime(end_str.strip(), "%b %d, %Y").date()
                 if "," not in start_str:
                     start_str = f"{start_str.strip()}, {end_dt.year}"
-                start_dt = datetime.strptime(start_str.strip(), "%b %d, %Y").date()
+                start_dt = datetime.strptime(
+                    start_str.strip(), "%b %d, %Y"
+                ).date()
 
                 # Fix year rollover when a season starts in Nov/Dec and ends in Jan-Mar
                 if start_dt > end_dt:
@@ -135,9 +153,17 @@ def fetch_fortnite_seasons():
             except ValueError:
                 continue
 
-            full_season = f"{current_chapter} {season_name}".strip() if current_chapter else season_name
-            mode_slug = re.sub(r"[^a-z0-9]+", "-", current_mode.lower()).strip("-")
-            season_slug = re.sub(r"[^a-z0-9]+", "-", full_season.lower()).strip("-")
+            full_season = (
+                f"{current_chapter} {season_name}".strip()
+                if current_chapter
+                else season_name
+            )
+            mode_slug = re.sub(r"[^a-z0-9]+", "-", current_mode.lower()).strip(
+                "-"
+            )
+            season_slug = re.sub(
+                r"[^a-z0-9]+", "-", full_season.lower()
+            ).strip("-")
 
             # Add Season Launch Event
             if start_dt >= cutoff_date:
@@ -154,12 +180,14 @@ def fetch_fortnite_seasons():
                             f"Season: {full_season}\n"
                             f"Scheduled End: {end_dt.strftime('%b %d, %Y')}\n"
                             f"Source: {url}"
-                        )
+                        ),
                     })
 
             # Add Season End Event
             if end_dt >= cutoff_date:
-                end_uid = f"fn-{mode_slug}-{season_slug}-end-{end_dt}@megacalendar"
+                end_uid = (
+                    f"fn-{mode_slug}-{season_slug}-end-{end_dt}@megacalendar"
+                )
                 if end_uid not in seen_uids:
                     seen_uids.add(end_uid)
                     events.append({
@@ -172,7 +200,7 @@ def fetch_fortnite_seasons():
                             f"Season: {full_season}\n"
                             f"Started: {start_dt.strftime('%b %d, %Y')}\n"
                             f"Source: {url}"
-                        )
+                        ),
                     })
 
     return events
@@ -206,7 +234,9 @@ def build_ics(events, filename="gaming.ics"):
         event.add("dtend", item["end"])
         event.add("dtstamp", now)
         event.add("description", item["description"])
-        event.add("transp", "TRANSPARENT")  # Marks events as "Free" so they don't block your schedule
+        event.add(
+            "transp", "TRANSPARENT"
+        )  # Marks events as Free so they don't block your schedule
         cal.add_component(event)
 
     with open(filename, "wb") as f:
