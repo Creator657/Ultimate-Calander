@@ -5,11 +5,6 @@ from bs4 import BeautifulSoup
 from icalendar import Calendar, Event
 import requests
 
-try:
-    import cloudscraper
-except ImportError:
-    cloudscraper = None
-
 HEADERS = {
     "User-Agent": (
         "MegaGamingCalendarBot/1.0 (https://github.com; contact@example.com)"
@@ -27,7 +22,7 @@ def fetch_minecraft(logs):
     api = urljoin("https://minecraft.wiki", "api.php")
     date_re = re.compile(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})")
 
-    # 1. Upcoming drops from Main_Page
+    # 1. Upcoming drops from Main_Page (catches Deep Freeze on Dec 8, 2026)
     r = requests.get(
         api,
         params={
@@ -45,16 +40,19 @@ def fetch_minecraft(logs):
     )
 
     drops_found = 0
-    for b in soup_main.find_all(["b", "strong"]):
-        parent_txt = " ".join(b.parent.get_text(" ", strip=True).split())
+    # Check every list item / paragraph / block for "... is announced for Month DD, YYYY"
+    for block in soup_main.find_all(["li", "p", "div"]):
+        txt = " ".join(block.get_text(" ", strip=True).split())
+        if len(txt) > 250 or "is announced for" not in txt:
+            continue
         m = re.search(
-            r"is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
-            parent_txt,
+            r"^(.*?)\s+is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+            txt,
         )
         if m:
-            name = b.get_text(" ", strip=True)
+            name = m.group(1).strip(" *•-")
             try:
-                dt = datetime.strptime(m.group(1), "%B %d, %Y").date()
+                dt = datetime.strptime(m.group(2), "%B %d, %Y").date()
                 uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
                 if dt >= CUTOFF and uid not in seen:
                     seen.add(uid)
@@ -123,19 +121,15 @@ def fetch_minecraft(logs):
 def fetch_fortnite(logs):
     events, seen = [], set()
     url = urljoin("https://fortnite.gg", "season-countdown")
-    client = cloudscraper.create_scraper() if cloudscraper else requests.Session()
-    r = client.get(url, headers=HEADERS, timeout=15)
+    r = requests.get(url, headers=HEADERS, timeout=15)
     if not r.ok:
-        logs.append(f"Fortnite.gg: HTTP {r.status_code} (blocked or down)")
+        logs.append(f"Fortnite.gg: HTTP {r.status_code}")
         return events
 
     soup = BeautifulSoup(r.text, "html.parser")
     h4_tags = soup.find_all("h4")
-    if not h4_tags:
-        logs.append("Fortnite.gg: 0 <h4> season cards found (HTML changed or Cloudflare challenge)")
-        return events
-
     mode, chap = "Fortnite BR", ""
+
     for el in soup.find_all(["h2", "h3", "h4"]):
         t = " ".join(el.get_text(" ", strip=True).split())
         if el.name == "h2":
@@ -152,14 +146,26 @@ def fetch_fortnite(logs):
                 chap = ""
         elif el.name == "h3" and t.startswith("Chapter"):
             chap = t
-        elif el.name == "h4" and el.parent:
-            ct = " ".join(el.parent.get_text(" ", strip=True).split())
-            dm = re.search(
-                r"([A-Z][a-z]{2}\s+\d{1,2}(?:,\s*\d{4})?)\s*[–-]\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})",
-                ct,
-            )
+        elif el.name == "h4":
+            # Walk up up to 3 ancestor containers to find the date range on the card
+            dm = None
+            curr = el.parent
+            for _ in range(3):
+                if not curr:
+                    break
+                ct = " ".join(curr.get_text(" ", strip=True).split())
+                if len(ct) < 250:
+                    dm = re.search(
+                        r"([A-Z][a-z]{2}\s+\d{1,2}(?:,\s*\d{4})?)\s*[–-]\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})",
+                        ct,
+                    )
+                    if dm:
+                        break
+                curr = curr.parent
+
             if not dm:
                 continue
+
             try:
                 end_dt = datetime.strptime(
                     dm.group(2).strip(), "%b %d, %Y"
@@ -174,6 +180,7 @@ def fetch_fortnite(logs):
                     start_dt = start_dt.replace(year=end_dt.year - 1)
             except ValueError:
                 continue
+
             full = f"{chap} {t}".strip()
             for lbl, dt in [("Launches", start_dt), ("Ends", end_dt)]:
                 uid = f"fn-{slugify(mode)}-{slugify(full)}-{lbl.lower()}-{dt}@megacalendar"
