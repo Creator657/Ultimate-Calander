@@ -78,11 +78,11 @@ def fetch_minecraft_updates():
             "description": (
                 "Game: Minecraft: Bedrock Edition\n"
                 f"Update: {version_label}\n"
-                "Source: https://minecraft.wiki/w/Bedrock_Edition_version_history"
+                "Source: https://minecraft.wiki"
             ),
         })
 
-    # 2. Fetch upcoming scheduled drops from Planned_versions (catches tomorrow's Deep Freeze drop)
+    # 2. Fetch upcoming scheduled drops from Planned_versions
     planned_resp = requests.get(
         api_url,
         params={
@@ -139,7 +139,7 @@ def fetch_minecraft_updates():
 
 def fetch_fortnite_seasons():
     """Scrapes active and upcoming Fortnite seasons from fortnite.gg/season-countdown."""
-    url = "https://fortnite.gg/season-countdown"
+    url = "https://fortnite.gg"
     resp = requests.get(url, headers=HEADERS, timeout=15)
     resp.raise_for_status()
 
@@ -294,3 +294,4 @@ if __name__ == "__main__":
     try:
         all_events.extend(fetch_fortnite_seasons())
     except Exception as e:
+        print(f"Fortnite fetch failed: {e}")
