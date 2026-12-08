@@ -2,9 +2,13 @@ from datetime import datetime, timedelta, timezone
 import re
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
-import cloudscraper
 from icalendar import Calendar, Event
 import requests
+
+try:
+    import cloudscraper
+except ImportError:
+    cloudscraper = None
 
 HEADERS = {
     "User-Agent": (
@@ -119,8 +123,8 @@ def fetch_minecraft(logs):
 def fetch_fortnite(logs):
     events, seen = [], set()
     url = urljoin("https://fortnite.gg", "season-countdown")
-    scraper = cloudscraper.create_scraper()
-    r = scraper.get(url, timeout=15)
+    client = cloudscraper.create_scraper() if cloudscraper else requests.Session()
+    r = client.get(url, headers=HEADERS, timeout=15)
     if not r.ok:
         logs.append(f"Fortnite.gg: HTTP {r.status_code} (blocked or down)")
         return events
@@ -215,7 +219,6 @@ def main():
         ev.add("transp", "TRANSPARENT")
         cal.add_component(ev)
 
-    # Append RFC-5545 comment lines at the bottom of gaming.ics
     footer_lines = [
         f"; --- RUN LOG ({now.strftime('%Y-%m-%d %H:%M:%S UTC')}) ---",
         *[f"; {line}" for line in logs],
