@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import os
 import re
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
@@ -22,7 +23,7 @@ def fetch_minecraft(logs):
     api = urljoin("https://minecraft.wiki", "api.php")
     date_re = re.compile(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})")
 
-    # 1. Upcoming drops from Main_Page (catches Deep Freeze on Dec 8, 2026)
+    # 1. Game drops from Main_Page Franchise news
     r = requests.get(
         api,
         params={
@@ -38,15 +39,41 @@ def fetch_minecraft(logs):
     soup_main = BeautifulSoup(
         r.json()["parse"]["text"]["*"], "html.parser"
     )
-    flat_text = " ".join(soup_main.get_text(" ", strip=True).split())
+    flat_text = " ".join(
+        soup_main.get_text(" ", strip=True).replace("\xa0", " ").split()
+    )
 
     drops_found = 0
-    # Pattern A: News line "<Date> <Drop Name> is announced for <Month DD, YYYY>"
+
+    # Pattern A: "<Date> <Drop Name> is released..."
     for m in re.finditer(
-        r"(?:[A-Z][a-z]+\s+\d{1,2},\s+\d{4}\s+)?([A-Z][A-Za-z0-9\s:'-]{2,35}?)\s+is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+        r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\s+([A-Z][A-Za-z0-9\s:'-]{2,30}?)\s+is released\b",
         flat_text,
     ):
-        name = m.group(1).strip(" *•-")
+        name = m.group(2).strip(" *•-")
+        try:
+            dt = datetime.strptime(m.group(1), "%B %d, %Y").date()
+            uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
+            if dt >= CUTOFF and uid not in seen:
+                seen.add(uid)
+                drops_found += 1
+                events.append((
+                    uid,
+                    f"Minecraft Game Drop: {name}",
+                    dt,
+                    f"Game: Minecraft (Java & Bedrock)\nDrop: {name}",
+                ))
+        except ValueError:
+            pass
+
+    # Pattern B: "<Drop Name> is announced for <Month DD, YYYY>"
+    for m in re.finditer(
+        r"([A-Z][A-Za-z0-9\s:'-]{2,30}?)\s+is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+        flat_text,
+    ):
+        name = re.sub(
+            r"^[A-Z][a-z]+\s+\d{1,2},\s+\d{4}\s+", "", m.group(1).strip(" *•-")
+        )
         try:
             dt = datetime.strptime(m.group(2), "%B %d, %Y").date()
             uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
@@ -62,29 +89,7 @@ def fetch_minecraft(logs):
         except ValueError:
             pass
 
-    # Pattern B: Top banner "<Drop Name> Upcoming Dec 8"
-    for m in re.finditer(
-        r"([A-Z][A-Za-z0-9\s:'-]{2,35}?)\s+Upcoming\s+([A-Z][a-z]{2}\s+\d{1,2})\b",
-        flat_text,
-    ):
-        name = m.group(1).strip(" *•-")
-        try:
-            yr = datetime.now(timezone.utc).year
-            dt = datetime.strptime(f"{m.group(2)} {yr}", "%b %d %Y").date()
-            uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
-            if dt >= CUTOFF and uid not in seen:
-                seen.add(uid)
-                drops_found += 1
-                events.append((
-                    uid,
-                    f"Minecraft Game Drop: {name}",
-                    dt,
-                    f"Game: Minecraft (Java & Bedrock)\nDrop: {name}",
-                ))
-        except ValueError:
-            pass
-
-    logs.append(f"Minecraft Main_Page: OK ({drops_found} upcoming drops)")
+    logs.append(f"Minecraft Main_Page: OK ({drops_found} drops)")
 
     # 2. Released & scheduled Bedrock & Java versions
     for ed, pg in [
@@ -215,6 +220,41 @@ def fetch_fortnite(logs):
     return events
 
 
+def update_run_log(now, logs, event_count, filename="run_log.txt"):
+    """Prepends the current run log and prunes entries older than 30 days."""
+    new_entry = "\n".join([
+        f"=== RUN LOG ({now.strftime('%Y-%m-%d %H:%M:%S UTC')}) ===",
+        *logs,
+        f"Total events generated: {event_count}",
+    ])
+
+    kept_entries = [new_entry]
+    log_cutoff = now - timedelta(days=30)
+
+    if os.path.exists(filename):
+        with open(filename, "r", encoding="utf-8") as f:
+            existing_text = f.read().strip()
+
+        for block in existing_text.split("=== RUN LOG ("):
+            block = block.strip()
+            if not block:
+                continue
+            full_block = "=== RUN LOG (" + block
+            m = re.match(r"=== RUN LOG \((\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC\) ===", full_block)
+            if m:
+                try:
+                    entry_dt = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                    if entry_dt >= log_cutoff:
+                        kept_entries.append(full_block)
+                except ValueError:
+                    pass
+
+    with open(filename, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(kept_entries) + "\n")
+
+    print(new_entry)
+
+
 def main():
     all_ev, logs = [], []
     now = datetime.now(timezone.utc)
@@ -244,18 +284,10 @@ def main():
         ev.add("transp", "TRANSPARENT")
         cal.add_component(ev)
 
-    footer_lines = [
-        f"; --- RUN LOG ({now.strftime('%Y-%m-%d %H:%M:%S UTC')}) ---",
-        *[f"; {line}" for line in logs],
-        f"; Total events generated: {len(all_ev)}",
-    ]
-    ics_bytes = cal.to_ical() + ("\r\n" + "\r\n".join(footer_lines) + "\r\n").encode("utf-8")
-
     with open("gaming.ics", "wb") as f:
-        f.write(ics_bytes)
+        f.write(cal.to_ical())
 
-    for line in footer_lines:
-        print(line)
+    update_run_log(now, logs, len(all_ev))
 
 
 if __name__ == "__main__":
