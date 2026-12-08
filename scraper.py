@@ -11,37 +11,33 @@ HEADERS = {
     )
 }
 
-# Only keep events from the last 14 days onward so ancient history doesn't clutter your calendar
 CUTOFF_DAYS = 14
 
 
-def fetch_minecraft_bedrock():
-    """Fetches recent and upcoming Minecraft Bedrock Edition releases from Minecraft Wiki."""
+def fetch_minecraft_updates():
+    """Fetches recent Bedrock releases AND upcoming drops from Minecraft Wiki's API."""
     events = []
     cutoff_date = datetime.now(timezone.utc).date() - timedelta(
         days=CUTOFF_DAYS
     )
+    api_url = "https://minecraft.wiki"
+    seen_versions = set()
+    date_pattern = re.compile(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})")
 
-    params = {
-        "action": "parse",
-        "page": "Bedrock_Edition_version_history",
-        "prop": "text",
-        "format": "json",
-    }
-
+    # 1. Fetch released Bedrock versions from Bedrock_Edition_version_history
     resp = requests.get(
-        "https://minecraft.wiki",
-        params=params,
+        api_url,
+        params={
+            "action": "parse",
+            "page": "Bedrock_Edition_version_history",
+            "prop": "text",
+            "format": "json",
+        },
         headers=HEADERS,
         timeout=15,
     )
     resp.raise_for_status()
-
-    html = resp.json()["parse"]["text"]["*"]
-    soup = BeautifulSoup(html, "html.parser")
-
-    seen_versions = set()
-    date_pattern = re.compile(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})")
+    soup = BeautifulSoup(resp.json()["parse"]["text"]["*"], "html.parser")
 
     for row in soup.select("table.wikitable tr"):
         cells = [c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])]
@@ -74,7 +70,6 @@ def fetch_minecraft_bedrock():
 
         seen_versions.add(version_label)
         slug = re.sub(r"[^a-z0-9]+", "-", version_label.lower()).strip("-")
-
         events.append({
             "uid": f"mc-bedrock-{slug}@megacalendar",
             "title": f"Minecraft Bedrock {version_label} Release",
@@ -83,16 +78,68 @@ def fetch_minecraft_bedrock():
             "description": (
                 "Game: Minecraft: Bedrock Edition\n"
                 f"Update: {version_label}\n"
-                "Source: https://minecraft.wiki"
+                "Source: https://minecraft.wiki/w/Bedrock_Edition_version_history"
             ),
         })
+
+    # 2. Fetch upcoming scheduled drops from Planned_versions (catches tomorrow's Deep Freeze drop)
+    planned_resp = requests.get(
+        api_url,
+        params={
+            "action": "parse",
+            "page": "Planned_versions",
+            "prop": "text",
+            "format": "json",
+        },
+        headers=HEADERS,
+        timeout=15,
+    )
+    if planned_resp.ok:
+        p_soup = BeautifulSoup(
+            planned_resp.json()["parse"]["text"]["*"], "html.parser"
+        )
+        for row in p_soup.select("table.wikitable tr"):
+            row_text = " ".join(row.get_text(" ", strip=True).split())
+            date_match = date_pattern.search(row_text)
+            if not date_match:
+                continue
+
+            try:
+                release_dt = datetime.strptime(
+                    date_match.group(1), "%B %d, %Y"
+                ).date()
+            except ValueError:
+                continue
+
+            if release_dt < cutoff_date:
+                continue
+
+            cells = [
+                c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])
+            ]
+            label = cells[0] if cells else "Upcoming Update"
+            slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+            uid = f"mc-planned-{slug}-{release_dt}@megacalendar"
+
+            if uid not in seen_versions:
+                seen_versions.add(uid)
+                events.append({
+                    "uid": uid,
+                    "title": f"Minecraft Upcoming Update: {label}",
+                    "start": release_dt,
+                    "end": release_dt + timedelta(days=1),
+                    "description": (
+                        f"Details: {row_text}\n"
+                        "Source: https://minecraft.wiki"
+                    ),
+                })
 
     return events
 
 
 def fetch_fortnite_seasons():
-    """Scrapes active and upcoming Fortnite seasons across BR, OG, LEGO, and Festival."""
-    url = "https://fortnite.gg"
+    """Scrapes active and upcoming Fortnite seasons from fortnite.gg/season-countdown."""
+    url = "https://fortnite.gg/season-countdown"
     resp = requests.get(url, headers=HEADERS, timeout=15)
     resp.raise_for_status()
 
@@ -106,7 +153,6 @@ def fetch_fortnite_seasons():
     current_mode = "Fortnite BR"
     current_chapter = ""
 
-    # Walk through page elements in document order to track mode and chapter sections accurately
     for el in soup.find_all(["h2", "h3", "h4"]):
         text = " ".join(el.get_text(" ", strip=True).split())
 
@@ -115,7 +161,6 @@ def fetch_fortnite_seasons():
                 current_mode = "LEGO Fortnite"
                 current_chapter = ""
             elif "All seasons" in text:
-                # fortnite.gg lists sections in order: Battle Royale -> OG -> LEGO -> Festival
                 if current_mode == "Fortnite BR":
                     current_mode = "Fortnite OG"
                 elif current_mode == "LEGO Fortnite":
@@ -147,7 +192,6 @@ def fetch_fortnite_seasons():
                     start_str.strip(), "%b %d, %Y"
                 ).date()
 
-                # Fix year rollover when a season starts in Nov/Dec and ends in Jan-Mar
                 if start_dt > end_dt:
                     start_dt = start_dt.replace(year=end_dt.year - 1)
             except ValueError:
@@ -165,7 +209,6 @@ def fetch_fortnite_seasons():
                 r"[^a-z0-9]+", "-", full_season.lower()
             ).strip("-")
 
-            # Add Season Launch Event
             if start_dt >= cutoff_date:
                 start_uid = f"fn-{mode_slug}-{season_slug}-start-{start_dt}@megacalendar"
                 if start_uid not in seen_uids:
@@ -183,7 +226,6 @@ def fetch_fortnite_seasons():
                         ),
                     })
 
-            # Add Season End Event
             if end_dt >= cutoff_date:
                 end_uid = (
                     f"fn-{mode_slug}-{season_slug}-end-{end_dt}@megacalendar"
@@ -218,8 +260,6 @@ def build_ics(events, filename="gaming.ics"):
 
     now = datetime.now(timezone.utc)
     seen = set()
-
-    # Sort chronologically so the .ics file is clean and easy to inspect
     events.sort(key=lambda e: (e["start"], e["title"]))
 
     for item in events:
@@ -234,9 +274,7 @@ def build_ics(events, filename="gaming.ics"):
         event.add("dtend", item["end"])
         event.add("dtstamp", now)
         event.add("description", item["description"])
-        event.add(
-            "transp", "TRANSPARENT"
-        )  # Marks events as Free so they don't block your schedule
+        event.add("transp", "TRANSPARENT")
         cal.add_component(event)
 
     with open(filename, "wb") as f:
@@ -249,13 +287,10 @@ if __name__ == "__main__":
     all_events = []
 
     try:
-        all_events.extend(fetch_minecraft_bedrock())
+        all_events.extend(fetch_minecraft_updates())
     except Exception as e:
-        print(f"Minecraft Bedrock fetch failed: {e}")
+        print(f"Minecraft fetch failed: {e}")
 
     try:
         all_events.extend(fetch_fortnite_seasons())
     except Exception as e:
-        print(f"Fortnite fetch failed: {e}")
-
-    build_ics(all_events)
