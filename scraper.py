@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import re
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
+import cloudscraper
 from icalendar import Calendar, Event
 import requests
 
@@ -10,21 +11,21 @@ HEADERS = {
         "MegaGamingCalendarBot/1.0 (https://github.com; contact@example.com)"
     )
 }
-CUTOFF_DAYS = 14
+CUTOFF = datetime.now(timezone.utc).date() - timedelta(days=14)
 
 
-def fetch_minecraft_updates():
-    events = []
-    cutoff_date = datetime.now(timezone.utc).date() - timedelta(
-        days=CUTOFF_DAYS
-    )
-    api_url = urljoin("https://minecraft.wiki", "api.php")
-    seen_uids = set()
-    date_pattern = re.compile(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})")
+def slugify(s):
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
 
-    # 1. Upcoming drops from Main_Page (catches Deep Freeze on Dec 8, 2026)
-    main_resp = requests.get(
-        api_url,
+
+def fetch_minecraft(logs):
+    events, seen = [], set()
+    api = urljoin("https://minecraft.wiki", "api.php")
+    date_re = re.compile(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})")
+
+    # 1. Upcoming drops from Main_Page
+    r = requests.get(
+        api,
         params={
             "action": "parse",
             "page": "Main_Page",
@@ -34,190 +35,167 @@ def fetch_minecraft_updates():
         headers=HEADERS,
         timeout=15,
     )
-    main_resp.raise_for_status()
-    main_text = " ".join(
-        BeautifulSoup(main_resp.json()["parse"]["text"]["*"], "html.parser")
-        .get_text(" ", strip=True)
-        .split()
+    r.raise_for_status()
+    soup_main = BeautifulSoup(
+        r.json()["parse"]["text"]["*"], "html.parser"
     )
 
-    for m in re.finditer(
-        r"([A-Z][A-Za-z0-9\s:'-]+?)\s+is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
-        main_text,
-    ):
-        drop_name = m.group(1).strip(" *•-")
-        if len(drop_name) > 40:
-            words = drop_name.split()
-            drop_name = f"{words[-2]} {words[-1]}"
-        try:
-            release_dt = datetime.strptime(m.group(2), "%B %d, %Y").date()
-        except ValueError:
-            continue
+    drops_found = 0
+    for b in soup_main.find_all(["b", "strong"]):
+        parent_txt = " ".join(b.parent.get_text(" ", strip=True).split())
+        m = re.search(
+            r"is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+            parent_txt,
+        )
+        if m:
+            name = b.get_text(" ", strip=True)
+            try:
+                dt = datetime.strptime(m.group(1), "%B %d, %Y").date()
+                uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
+                if dt >= CUTOFF and uid not in seen:
+                    seen.add(uid)
+                    drops_found += 1
+                    events.append((
+                        uid,
+                        f"Minecraft Game Drop: {name}",
+                        dt,
+                        f"Game: Minecraft (Java & Bedrock)\nDrop: {name}",
+                    ))
+            except ValueError:
+                pass
+    logs.append(f"Minecraft Main_Page: OK ({drops_found} upcoming drops)")
 
-        if release_dt >= cutoff_date:
-            slug = re.sub(r"[^a-z0-9]+", "-", drop_name.lower()).strip("-")
-            uid = f"mc-drop-{slug}-{release_dt}@megacalendar"
-            if uid not in seen_uids:
-                seen_uids.add(uid)
-                events.append({
-                    "uid": uid,
-                    "title": f"Minecraft Game Drop: {drop_name}",
-                    "start": release_dt,
-                    "end": release_dt + timedelta(days=1),
-                    "description": (
-                        f"Game: Minecraft (Java & Bedrock)\nDrop: {drop_name}"
-                    ),
-                })
-
-    # 2. Released Bedrock & Java versions from version history tables
-    for edition, page_name in [
+    # 2. Released & scheduled Bedrock & Java versions
+    for ed, pg in [
         ("Bedrock", "Bedrock_Edition_version_history"),
         ("Java", "Java_Edition_version_history"),
     ]:
-        resp = requests.get(
-            api_url,
+        res = requests.get(
+            api,
             params={
                 "action": "parse",
-                "page": page_name,
+                "page": pg,
                 "prop": "text",
                 "format": "json",
             },
             headers=HEADERS,
             timeout=15,
         )
-        if not resp.ok:
+        if not res.ok:
+            logs.append(f"Minecraft {ed}: HTTP {res.status_code}")
             continue
-
-        soup = BeautifulSoup(resp.json()["parse"]["text"]["*"], "html.parser")
+        soup = BeautifulSoup(res.json()["parse"]["text"]["*"], "html.parser")
+        ed_count = 0
         for row in soup.select("table.wikitable tr"):
             cells = [
                 c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])
             ]
             if len(cells) < 2:
                 continue
-            ver_match = re.match(
-                r"^(\d+\.\d+(?:\.\d+)?(?:\s*\([^)]+\))?)", cells[0]
-            )
-            if not ver_match:
-                continue
-            version_label = ver_match.group(1).strip()
-            date_match = date_pattern.search(" ".join(cells[1:]))
-            if not date_match:
+            vm = re.match(r"^(\d+\.\d+(?:\.\d+)?(?:\s*\([^)]+\))?)", cells[0])
+            dm = date_re.search(" ".join(cells[1:])) if vm else None
+            if not dm:
                 continue
             try:
-                release_dt = datetime.strptime(
-                    date_match.group(1), "%B %d, %Y"
-                ).date()
+                dt = datetime.strptime(dm.group(1), "%B %d, %Y").date()
             except ValueError:
                 continue
-            if release_dt < cutoff_date:
-                continue
+            ver = vm.group(1).strip()
+            uid = f"mc-{ed.lower()}-{slugify(ver)}@megacalendar"
+            if dt >= CUTOFF and uid not in seen:
+                seen.add(uid)
+                ed_count += 1
+                events.append((
+                    uid,
+                    f"Minecraft {ed} {ver} Release",
+                    dt,
+                    f"Game: Minecraft: {ed} Edition\nUpdate: {ver}",
+                ))
+        logs.append(f"Minecraft {ed}: OK ({ed_count} releases)")
 
-            slug = re.sub(r"[^a-z0-9]+", "-", version_label.lower()).strip("-")
-            uid = f"mc-{edition.lower()}-{slug}@megacalendar"
-            if uid not in seen_uids:
-                seen_uids.add(uid)
-                events.append({
-                    "uid": uid,
-                    "title": f"Minecraft {edition} {version_label} Release",
-                    "start": release_dt,
-                    "end": release_dt + timedelta(days=1),
-                    "description": (
-                        f"Game: Minecraft: {edition} Edition\nUpdate:"
-                        f" {version_label}"
-                    ),
-                })
-
-    print(f"[Minecraft] Found {len(events)} events.")
     return events
 
 
-def fetch_fortnite_seasons():
+def fetch_fortnite(logs):
+    events, seen = [], set()
     url = urljoin("https://fortnite.gg", "season-countdown")
-    resp = requests.get(url, headers=HEADERS, timeout=15)
-    resp.raise_for_status()
+    scraper = cloudscraper.create_scraper()
+    r = scraper.get(url, timeout=15)
+    if not r.ok:
+        logs.append(f"Fortnite.gg: HTTP {r.status_code} (blocked or down)")
+        return events
 
-    soup = BeautifulSoup(resp.text, "html.parser")
-    cutoff_date = datetime.now(timezone.utc).date() - timedelta(
-        days=CUTOFF_DAYS
-    )
-    events = []
-    seen_uids = set()
-    current_mode = "Fortnite BR"
-    current_chapter = ""
+    soup = BeautifulSoup(r.text, "html.parser")
+    h4_tags = soup.find_all("h4")
+    if not h4_tags:
+        logs.append("Fortnite.gg: 0 <h4> season cards found (HTML changed or Cloudflare challenge)")
+        return events
 
+    mode, chap = "Fortnite BR", ""
     for el in soup.find_all(["h2", "h3", "h4"]):
-        text = " ".join(el.get_text(" ", strip=True).split())
+        t = " ".join(el.get_text(" ", strip=True).split())
         if el.name == "h2":
-            if "LEGO" in text:
-                current_mode, current_chapter = "LEGO Fortnite", ""
-            elif "All seasons" in text:
-                if current_mode == "Fortnite BR":
-                    current_mode = "Fortnite OG"
-                elif current_mode == "LEGO Fortnite":
-                    current_mode = "Fortnite Festival"
-                current_chapter = ""
-        elif el.name == "h3" and text.startswith("Chapter"):
-            current_chapter = text
-        elif el.name == "h4":
-            season_name = text
-            parent = el.parent
-            if not parent:
-                continue
-            card_text = " ".join(parent.get_text(" ", strip=True).split())
-            date_match = re.search(
+            if "LEGO" in t:
+                mode, chap = "LEGO Fortnite", ""
+            elif "All seasons" in t:
+                mode = (
+                    "Fortnite OG"
+                    if mode == "Fortnite BR"
+                    else (
+                        "Fortnite Festival" if mode == "LEGO Fortnite" else mode
+                    )
+                )
+                chap = ""
+        elif el.name == "h3" and t.startswith("Chapter"):
+            chap = t
+        elif el.name == "h4" and el.parent:
+            ct = " ".join(el.parent.get_text(" ", strip=True).split())
+            dm = re.search(
                 r"([A-Z][a-z]{2}\s+\d{1,2}(?:,\s*\d{4})?)\s*[–-]\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})",
-                card_text,
+                ct,
             )
-            if not date_match:
+            if not dm:
                 continue
-
-            start_str, end_str = date_match.groups()
             try:
-                end_dt = datetime.strptime(end_str.strip(), "%b %d, %Y").date()
-                if "," not in start_str:
-                    start_str = f"{start_str.strip()}, {end_dt.year}"
-                start_dt = datetime.strptime(
-                    start_str.strip(), "%b %d, %Y"
+                end_dt = datetime.strptime(
+                    dm.group(2).strip(), "%b %d, %Y"
                 ).date()
+                s_str = (
+                    dm.group(1).strip()
+                    if "," in dm.group(1)
+                    else f"{dm.group(1).strip()}, {end_dt.year}"
+                )
+                start_dt = datetime.strptime(s_str, "%b %d, %Y").date()
                 if start_dt > end_dt:
                     start_dt = start_dt.replace(year=end_dt.year - 1)
             except ValueError:
                 continue
+            full = f"{chap} {t}".strip()
+            for lbl, dt in [("Launches", start_dt), ("Ends", end_dt)]:
+                uid = f"fn-{slugify(mode)}-{slugify(full)}-{lbl.lower()}-{dt}@megacalendar"
+                if dt >= CUTOFF and uid not in seen:
+                    seen.add(uid)
+                    events.append((
+                        uid,
+                        f"{mode}: {full} {lbl}",
+                        dt,
+                        f"Mode: {mode}\nSeason: {full}",
+                    ))
 
-            full_season = (
-                f"{current_chapter} {season_name}".strip()
-                if current_chapter
-                else season_name
-            )
-            mode_slug = re.sub(r"[^a-z0-9]+", "-", current_mode.lower()).strip(
-                "-"
-            )
-            season_slug = re.sub(
-                r"[^a-z0-9]+", "-", full_season.lower()
-            ).strip("-")
-
-            for label, dt in [("Launches", start_dt), ("Ends", end_dt)]:
-                if dt >= cutoff_date:
-                    uid = f"fn-{mode_slug}-{season_slug}-{label.lower()}-{dt}@megacalendar"
-                    if uid not in seen_uids:
-                        seen_uids.add(uid)
-                        events.append({
-                            "uid": uid,
-                            "title": f"{current_mode}: {full_season} {label}",
-                            "start": dt,
-                            "end": dt + timedelta(days=1),
-                            "description": (
-                                f"Mode: {current_mode}\nSeason:"
-                                f" {full_season}\nSource: {url}"
-                            ),
-                        })
-
-    print(f"[Fortnite] Found {len(events)} events.")
+    logs.append(f"Fortnite.gg: OK ({len(events)} season events from {len(h4_tags)} cards)")
     return events
 
 
-def build_ics(events, filename="gaming.ics"):
+def main():
+    all_ev, logs = [], []
+    now = datetime.now(timezone.utc)
+
+    for name, fn in [("Minecraft", fetch_minecraft), ("Fortnite", fetch_fortnite)]:
+        try:
+            all_ev.extend(fn(logs))
+        except Exception as e:
+            logs.append(f"{name} ERROR: {type(e).__name__}: {e}")
+
     cal = Calendar()
     cal.add("prodid", "-//Mega Gaming Calendar//EN")
     cal.add("version", "2.0")
@@ -226,37 +204,31 @@ def build_ics(events, filename="gaming.ics"):
     cal.add("x-wr-calname", "Mega Gaming Calendar")
     cal.add("x-wr-caldesc", "Automated Fortnite and Minecraft release schedule")
 
-    now = datetime.now(timezone.utc)
-    seen = set()
-    events.sort(key=lambda e: (e["start"], e["title"]))
+    for uid, title, dt, desc in sorted(all_ev, key=lambda x: (x[2], x[1])):
+        ev = Event()
+        ev.add("uid", uid)
+        ev.add("summary", title)
+        ev.add("dtstart", dt)
+        ev.add("dtend", dt + timedelta(days=1))
+        ev.add("dtstamp", now)
+        ev.add("description", desc)
+        ev.add("transp", "TRANSPARENT")
+        cal.add_component(ev)
 
-    for item in events:
-        if item["uid"] in seen:
-            continue
-        seen.add(item["uid"])
-        event = Event()
-        event.add("uid", item["uid"])
-        event.add("summary", item["title"])
-        event.add("dtstart", item["start"])
-        event.add("dtend", item["end"])
-        event.add("dtstamp", now)
-        event.add("description", item["description"])
-        event.add("transp", "TRANSPARENT")
-        cal.add_component(event)
+    # Append RFC-5545 comment lines at the bottom of gaming.ics
+    footer_lines = [
+        f"; --- RUN LOG ({now.strftime('%Y-%m-%d %H:%M:%S UTC')}) ---",
+        *[f"; {line}" for line in logs],
+        f"; Total events generated: {len(all_ev)}",
+    ]
+    ics_bytes = cal.to_ical() + ("\r\n" + "\r\n".join(footer_lines) + "\r\n").encode("utf-8")
 
-    with open(filename, "wb") as f:
-        f.write(cal.to_ical())
-    print(f"Generated {filename} with {len(seen)} upcoming/recent events.")
+    with open("gaming.ics", "wb") as f:
+        f.write(ics_bytes)
+
+    for line in footer_lines:
+        print(line)
 
 
 if __name__ == "__main__":
-    all_events = []
-    try:
-        all_events.extend(fetch_minecraft_updates())
-    except Exception as e:
-        print(f"Minecraft fetch failed: {e}")
-    try:
-        all_events.extend(fetch_fortnite_seasons())
-    except Exception as e:
-        print(f"Fortnite fetch failed: {e}")
-    build_ics(all_events)
+    main()
