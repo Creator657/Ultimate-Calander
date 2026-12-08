@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import os
 import re
+from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from icalendar import Calendar, Event
 import requests
@@ -8,7 +9,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; MegaGamingCalendarBot/2.0; +https://github.com)"
+    "User-Agent": "MegaGamingCalendarBot/2.0 (https://github.com)"
 }
 CUTOFF = datetime.now(timezone.utc).date() - timedelta(days=30)
 
@@ -42,9 +43,11 @@ def parse_date_safe(date_str: str):
 
 def fetch_mojang(session: requests.Session, logs: list) -> list:
     ev, seen = [], set()
+    piston_url = urljoin("https://mojang.com", "mc/game/version_manifest_v2.json")
+    news_url = urljoin("https://mojang.com", "news.json")
 
     try:
-        r = session.get("https://mojang.com", timeout=15)
+        r = session.get(piston_url, timeout=15)
         r.raise_for_status()
         jc = 0
         for v in r.json().get("versions", []):
@@ -67,7 +70,7 @@ def fetch_mojang(session: requests.Session, logs: list) -> list:
         logs.append(f"Mojang Piston Meta (Java): ERROR ({e})")
 
     try:
-        nr = session.get("https://mojang.com", timeout=15)
+        nr = session.get(news_url, timeout=15)
         nr.raise_for_status()
         nc = 0
         for entry in nr.json().get("entries", []):
@@ -95,7 +98,7 @@ def fetch_mojang(session: requests.Session, logs: list) -> list:
 
 def fetch_wiki(session: requests.Session, logs: list) -> list:
     ev, seen = [], set()
-    api = "https://minecraft.wiki"
+    api = urljoin("https://minecraft.wiki", "api.php")
 
     try:
         r = session.get(
@@ -169,8 +172,9 @@ def fetch_wiki(session: requests.Session, logs: list) -> list:
 
 def fetch_fortnite(session: requests.Session, logs: list) -> list:
     ev, seen = [], set()
+    fn_url = urljoin("https://fortnite.gg", "season-countdown")
     try:
-        r = session.get("https://fortnite.gg", timeout=15)
+        r = session.get(fn_url, timeout=15)
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
         mode, chap, idx = "Fortnite BR", "", 0
