@@ -9,14 +9,12 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 HEADERS = {
-    "User-Agent": "MegaGamingCalendarBot/2.0 (https://github.com)"
+    "User-Agent": "MegaGamingCalendarBot/2.2 (https://github.com)"
 }
 CUTOFF = datetime.now(timezone.utc).date() - timedelta(days=30)
 
-
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-
 
 def get_session() -> requests.Session:
     session = requests.Session()
@@ -30,7 +28,6 @@ def get_session() -> requests.Session:
     session.headers.update(HEADERS)
     return session
 
-
 def parse_date_safe(date_str: str):
     clean = re.sub(r"(\d+)(st|nd|rd|th)", r"\1", date_str.strip())
     for fmt in ("%B %d, %Y", "%b %d, %Y", "%Y-%m-%d", "%d %B %Y", "%d %b %Y"):
@@ -40,66 +37,11 @@ def parse_date_safe(date_str: str):
             continue
     return None
 
-
-def fetch_mojang(session: requests.Session, logs: list) -> list:
-    ev, seen = [], set()
-    piston_url = urljoin("https://mojang.com", "mc/game/version_manifest_v2.json")
-    news_url = urljoin("https://mojang.com", "news.json")
-
-    try:
-        r = session.get(piston_url, timeout=15)
-        r.raise_for_status()
-        jc = 0
-        for v in r.json().get("versions", []):
-            if v.get("type") != "release":
-                continue
-            ver = v.get("id", "").strip()
-            try:
-                dt = datetime.fromisoformat(v["releaseTime"].replace("Z", "+00:00")).date()
-            except Exception:
-                continue
-            if dt < CUTOFF:
-                break
-            uid = f"mc-java-{slug(ver)}@megacalendar"
-            if uid not in seen:
-                seen.add(uid)
-                jc += 1
-                ev.append((uid, f"Minecraft Java {ver} Release", dt, f"Minecraft Java Edition {ver} official release."))
-        logs.append(f"Mojang Piston Meta (Java): OK ({jc} releases)")
-    except Exception as e:
-        logs.append(f"Mojang Piston Meta (Java): ERROR ({e})")
-
-    try:
-        nr = session.get(news_url, timeout=15)
-        nr.raise_for_status()
-        nc = 0
-        for entry in nr.json().get("entries", []):
-            title = entry.get("title", "").strip()
-            text = entry.get("text", "").strip()
-            combined = f"{title} {text}"
-            if not re.search(r"\b(game drop|deep freeze|is out now|available now|update|java edition|bedrock edition|\d+\.\d+)\b", combined, re.I):
-                continue
-            if re.search(r"\b(marketplace|realms|merch|sale|cape|wallpaper|sweepstakes)\b", title, re.I):
-                continue
-            dt = parse_date_safe(entry.get("date", "")[:10])
-            if not dt or dt < CUTOFF:
-                continue
-            uid = f"mc-news-{slug(title)}-{dt}@megacalendar"
-            if uid not in seen:
-                seen.add(uid)
-                nc += 1
-                ev.append((uid, f"Minecraft Update: {title}", dt, f"{title}: {text[:250]}"))
-        logs.append(f"Mojang Launcher News: OK ({nc} updates)")
-    except Exception as e:
-        logs.append(f"Mojang Launcher News: ERROR ({e})")
-
-    return ev
-
-
 def fetch_wiki(session: requests.Session, logs: list) -> list:
     ev, seen = [], set()
     api = urljoin("https://minecraft.wiki", "api.php")
 
+    # 1. Minecraft Wiki Main Page (Game Drops)
     try:
         r = session.get(
             api,
@@ -108,67 +50,148 @@ def fetch_wiki(session: requests.Session, logs: list) -> list:
         )
         r.raise_for_status()
         soup = BeautifulSoup(r.json()["parse"]["text"]["*"], "html.parser")
+        flat = " ".join(soup.get_text(" ", strip=True).replace("\xa0", " ").split())
         df = 0
 
-        for block in soup.find_all(["p", "li", "div"]):
-            txt = " ".join(block.get_text(" ", strip=True).replace("\xa0", " ").split())
-            if len(txt) > 300:
-                continue
-            m_rel = re.search(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\s+(.+?)\s+is released\b", txt)
-            m_ann = re.search(r"^(.+?)\s+is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", txt)
-
-            nm, dt = None, None
+        for chunk in re.split(r"(?=[A-Z][a-z]+\s+\d{1,2},\s+\d{4}\b)", flat):
+            chunk = chunk[:220]
+            m_rel = re.match(
+                r"^([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\s+(.+?)\s+is released(?:\s+as\s+([^.]+))?",
+                chunk,
+            )
+            m_ann = re.match(
+                r"^([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\s+(.+?)\s+is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+                chunk,
+            )
             if m_rel:
                 dt = parse_date_safe(m_rel.group(1))
                 nm = m_rel.group(2).strip(" *•:-")
+                extra = f" ({m_rel.group(3).strip()})" if m_rel.group(3) else ""
+                if nm and dt and dt >= CUTOFF and len(nm) <= 60:
+                    uid = f"mc-drop-{slug(nm)}-{dt}@megacalendar"
+                    if uid not in seen:
+                        seen.add(uid)
+                        df += 1
+                        ev.append((uid, f"Minecraft Game Drop: {nm}", dt, f"{nm} released{extra}."))
             elif m_ann:
-                nm = m_ann.group(1).strip(" *•:-")
-                dt = parse_date_safe(m_ann.group(2))
-
-            if nm and dt and dt >= CUTOFF and len(nm) <= 50:
-                uid = f"mc-drop-{slug(nm)}-{dt}@megacalendar"
-                if uid not in seen:
-                    seen.add(uid)
-                    df += 1
-                    ev.append((uid, f"Minecraft Game Drop: {nm}", dt, f"{txt}"))
+                nm = m_ann.group(2).strip(" *•:-")
+                dt = parse_date_safe(m_ann.group(3))
+                if nm and dt and dt >= CUTOFF and len(nm) <= 60:
+                    uid = f"mc-drop-{slug(nm)}-{dt}@megacalendar"
+                    if uid not in seen:
+                        seen.add(uid)
+                        df += 1
+                        ev.append((uid, f"Minecraft Game Drop: {nm}", dt, f"{nm} scheduled release."))
         logs.append(f"Minecraft Wiki Main_Page: OK ({df} drops)")
     except Exception as e:
         logs.append(f"Minecraft Wiki Main_Page: ERROR ({e})")
-    for ed, pg in [("Bedrock", "Bedrock_Edition_version_history"), ("Java", "Java_Edition_version_history")]:
+
+    # 2. Minecraft Bedrock Version History Only
+    try:
+        res = session.get(
+            api,
+            params={"action": "parse", "page": "Bedrock_Edition_version_history", "prop": "text", "format": "json"},
+            timeout=15,
+        )
+        res.raise_for_status()
+        ec = 0
+        soup = BeautifulSoup(res.json()["parse"]["text"]["*"], "html.parser")
+        for row in soup.select("table.wikitable tr"):
+            cells = [c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])]
+            if len(cells) < 2:
+                continue
+            vm = re.search(r"\b(\d+\.\d+(?:\.\d+)?(?:\s*\([^)]+\))?)\b", cells[0])
+            dm = re.search(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", " ".join(cells[1:]))
+            if not vm or not dm:
+                continue
+            dt = parse_date_safe(dm.group(1))
+            if not dt or dt < CUTOFF:
+                continue
+            ver = vm.group(1).strip()
+            uid = f"mc-bedrock-{slug(ver)}@megacalendar"
+            if uid not in seen:
+                seen.add(uid)
+                ec += 1
+                ev.append((uid, f"Minecraft Bedrock {ver} Release", dt, f"Minecraft Bedrock Edition {ver} (Minecraft Wiki)"))
+        logs.append(f"Minecraft Wiki Bedrock: OK ({ec} releases)")
+    except Exception as e:
+        logs.append(f"Minecraft Wiki Bedrock: ERROR ({e})")
+
+    return ev
+def fetch_msm(session: requests.Session, logs: list) -> list:
+    ev, seen = [], set()
+
+    # 1. Official Big Blue Bubble MSM Updates Blog
+    bbb_url = urljoin("https://www.bigbluebubble.com/", "category/games/my-singing-monsters-updates/")
+    try:
+        r = session.get(bbb_url, timeout=15)
+        r.raise_for_status()
+        soup = BeautifulSoup(r.text, "html.parser")
+        bc = 0
+        for art in soup.find_all(["article", "div"]):
+            h = art.find(["h2", "h3"])
+            if not h:
+                continue
+            title = " ".join(h.get_text(" ", strip=True).split())
+            if not title or len(title) > 80:
+                continue
+            txt = " ".join(art.get_text(" ", strip=True).split())
+            dm = re.search(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", txt)
+            if not dm:
+                continue
+            dt = parse_date_safe(dm.group(1))
+            if not dt or dt < CUTOFF:
+                continue
+            uid = f"msm-bbb-{slug(title)}-{dt}@megacalendar"
+            if uid not in seen:
+                seen.add(uid)
+                bc += 1
+                ev.append((uid, f"My Singing Monsters: {title}", dt, f"{title} (Official Big Blue Bubble Update)"))
+        logs.append(f"MSM Official Blog: OK ({bc} updates)")
+    except Exception as e:
+        logs.append(f"MSM Official Blog: ERROR ({e})")
+
+    # 2. MSM Wiki Upcoming Features & Version History (via MediaWiki API)
+    msm_api = urljoin("https://mysingingmonsters.fandom.com/", "api.php")
+    for pg, label in [("Upcoming_Features", "Upcoming"), ("Version_History", "Patches")]:
         try:
             res = session.get(
-                api,
+                msm_api,
                 params={"action": "parse", "page": pg, "prop": "text", "format": "json"},
                 timeout=15,
             )
             res.raise_for_status()
-            ec = 0
+            wc = 0
             soup = BeautifulSoup(res.json()["parse"]["text"]["*"], "html.parser")
-            for row in soup.select("table.wikitable tr"):
-                cells = [c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])]
-                if len(cells) < 2:
+            year_match = re.search(r"\b(202\d)\b", soup.get_text(" ", strip=True))
+            default_year = int(year_match.group(1)) if year_match else datetime.now(timezone.utc).year
+
+            for li in soup.find_all(["li", "tr"]):
+                txt = " ".join(li.get_text(" ", strip=True).split())
+                if len(txt) < 12 or len(txt) > 250:
                     continue
-                vm = re.match(r"^(\d+\.\d+(?:\.\d+)?(?:\s*\([^)]+\))?)", cells[0])
-                if not vm:
-                    continue
-                dm = re.search(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", " ".join(cells[1:]))
+                dm = re.search(r"([A-Z][a-z]+\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*\d{4})?)", txt)
                 if not dm:
                     continue
-                dt = parse_date_safe(dm.group(1))
+                raw_d = dm.group(1)
+                if "," not in raw_d:
+                    raw_d = f"{raw_d}, {default_year}"
+                dt = parse_date_safe(raw_d)
                 if not dt or dt < CUTOFF:
                     continue
-                ver = vm.group(1).strip()
-                uid = f"mc-{ed.lower()}-{slug(ver)}@megacalendar"
+                summary = re.sub(r"^.*?:\s*", "", txt)[:70].strip(" .:-")
+                if len(summary) < 5:
+                    continue
+                uid = f"msm-wiki-{slug(summary)}-{dt}@megacalendar"
                 if uid not in seen:
                     seen.add(uid)
-                    ec += 1
-                    ev.append((uid, f"Minecraft {ed} {ver} Release", dt, f"Minecraft {ed} Edition {ver} (Minecraft Wiki)"))
-            logs.append(f"Minecraft Wiki {ed}: OK ({ec} releases)")
+                    wc += 1
+                    ev.append((uid, f"MSM: {summary}", dt, txt[:250]))
+            logs.append(f"MSM Wiki {label}: OK ({wc} events)")
         except Exception as e:
-            logs.append(f"Minecraft Wiki {ed}: ERROR ({e})")
+            logs.append(f"MSM Wiki {label}: ERROR ({e})")
 
     return ev
-
 
 def fetch_fortnite(session: requests.Session, logs: list) -> list:
     ev, seen = [], set()
@@ -236,7 +259,6 @@ def fetch_fortnite(session: requests.Session, logs: list) -> list:
 
     return ev
 
-
 def save_log(now: datetime, logs: list, count: int, fn: str = "run_log.txt"):
     entry = "\n".join([f"=== RUN LOG ({now.strftime('%Y-%m-%d %H:%M:%S UTC')}) ===", *logs, f"Total unique events: {count}"])
     kept, cutoff = [entry], now - timedelta(days=30)
@@ -253,12 +275,11 @@ def save_log(now: datetime, logs: list, count: int, fn: str = "run_log.txt"):
         f.write("\n\n".join(kept) + "\n")
     print(entry)
 
-
 def main():
     raw, logs, now = [], [], datetime.now(timezone.utc)
     session = get_session()
 
-    for name, fn in [("Mojang", fetch_mojang), ("Wiki", fetch_wiki), ("Fortnite", fetch_fortnite)]:
+    for name, fn in [("Minecraft", fetch_wiki), ("MSM", fetch_msm), ("Fortnite", fetch_fortnite)]:
         try:
             raw.extend(fn(session, logs))
         except Exception as e:
@@ -277,7 +298,7 @@ def main():
     cal.add("calscale", "GREGORIAN")
     cal.add("method", "PUBLISH")
     cal.add("x-wr-calname", "Mega Gaming Calendar")
-    cal.add("x-wr-caldesc", "Automated Fortnite and Minecraft release schedule")
+    cal.add("x-wr-caldesc", "Automated Fortnite, Minecraft Bedrock, and My Singing Monsters schedule")
 
     for uid, title, dt, desc in sorted(all_ev, key=lambda x: (x[2], x[1])):
         ev = Event()
@@ -296,7 +317,6 @@ def main():
         f.write(cal.to_ical())
 
     save_log(now, logs, len(all_ev))
-
 
 if __name__ == "__main__":
     main()
