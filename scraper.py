@@ -38,39 +38,52 @@ def fetch_minecraft(logs):
     soup_main = BeautifulSoup(
         r.json()["parse"]["text"]["*"], "html.parser"
     )
+    flat_text = " ".join(soup_main.get_text(" ", strip=True).split())
 
     drops_found = 0
-    for b in soup_main.find_all(["b", "strong"]):
-        name = b.get_text(" ", strip=True)
-        # Check the text immediately following the bold drop name
-        next_txt = ""
-        for sib in b.next_siblings:
-            next_txt += (
-                sib.get_text(" ", strip=True)
-                if hasattr(sib, "get_text")
-                else str(sib)
-            )
-            if len(next_txt) > 80:
-                break
-        m = re.search(
-            r"^\s*is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
-            " ".join(next_txt.split()),
-        )
-        if m:
-            try:
-                dt = datetime.strptime(m.group(1), "%B %d, %Y").date()
-                uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
-                if dt >= CUTOFF and uid not in seen:
-                    seen.add(uid)
-                    drops_found += 1
-                    events.append((
-                        uid,
-                        f"Minecraft Game Drop: {name}",
-                        dt,
-                        f"Game: Minecraft (Java & Bedrock)\nDrop: {name}",
-                    ))
-            except ValueError:
-                pass
+    # Pattern A: News line "<Date> <Drop Name> is announced for <Month DD, YYYY>"
+    for m in re.finditer(
+        r"(?:[A-Z][a-z]+\s+\d{1,2},\s+\d{4}\s+)?([A-Z][A-Za-z0-9\s:'-]{2,35}?)\s+is announced for\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+        flat_text,
+    ):
+        name = m.group(1).strip(" *•-")
+        try:
+            dt = datetime.strptime(m.group(2), "%B %d, %Y").date()
+            uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
+            if dt >= CUTOFF and uid not in seen:
+                seen.add(uid)
+                drops_found += 1
+                events.append((
+                    uid,
+                    f"Minecraft Game Drop: {name}",
+                    dt,
+                    f"Game: Minecraft (Java & Bedrock)\nDrop: {name}",
+                ))
+        except ValueError:
+            pass
+
+    # Pattern B: Top banner "<Drop Name> Upcoming Dec 8"
+    for m in re.finditer(
+        r"([A-Z][A-Za-z0-9\s:'-]{2,35}?)\s+Upcoming\s+([A-Z][a-z]{2}\s+\d{1,2})\b",
+        flat_text,
+    ):
+        name = m.group(1).strip(" *•-")
+        try:
+            yr = datetime.now(timezone.utc).year
+            dt = datetime.strptime(f"{m.group(2)} {yr}", "%b %d %Y").date()
+            uid = f"mc-drop-{slugify(name)}-{dt}@megacalendar"
+            if dt >= CUTOFF and uid not in seen:
+                seen.add(uid)
+                drops_found += 1
+                events.append((
+                    uid,
+                    f"Minecraft Game Drop: {name}",
+                    dt,
+                    f"Game: Minecraft (Java & Bedrock)\nDrop: {name}",
+                ))
+        except ValueError:
+            pass
+
     logs.append(f"Minecraft Main_Page: OK ({drops_found} upcoming drops)")
 
     # 2. Released & scheduled Bedrock & Java versions
