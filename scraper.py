@@ -9,7 +9,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 HEADERS = {
-    "User-Agent": "MegaGamingCalendarBot/2.2 (https://github.com)"
+    "User-Agent": "MegaGamingCalendarBot/2.3 (https://github.com)"
 }
 CUTOFF = datetime.now(timezone.utc).date() - timedelta(days=30)
 
@@ -100,7 +100,7 @@ def fetch_wiki(session: requests.Session, logs: list) -> list:
             cells = [c.get_text(" ", strip=True) for c in row.find_all(["th", "td"])]
             if len(cells) < 2:
                 continue
-            vm = re.search(r"\b(\d+\.\d+(?:\.\d+)?(?:\s*\([^)]+\))?)\b", cells[0])
+            vm = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", cells[0])
             dm = re.search(r"([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", " ".join(cells[1:]))
             if not vm or not dm:
                 continue
@@ -120,9 +120,10 @@ def fetch_wiki(session: requests.Session, logs: list) -> list:
     return ev
 def fetch_msm(session: requests.Session, logs: list) -> list:
     ev, seen = [], set()
+    now_year = datetime.now(timezone.utc).year
 
     # 1. Official Big Blue Bubble MSM Updates Blog
-    bbb_url = urljoin("https://www.bigbluebubble.com/", "category/games/my-singing-monsters-updates/")
+    bbb_url = urljoin("https://bigbluebubble.com", "category/games/my-singing-monsters-updates/")
     try:
         r = session.get(bbb_url, timeout=15)
         r.raise_for_status()
@@ -151,45 +152,41 @@ def fetch_msm(session: requests.Session, logs: list) -> list:
     except Exception as e:
         logs.append(f"MSM Official Blog: ERROR ({e})")
 
-    # 2. MSM Wiki Upcoming Features & Version History (via MediaWiki API)
-    msm_api = urljoin("https://mysingingmonsters.fandom.com/", "api.php")
-    for pg, label in [("Upcoming_Features", "Upcoming"), ("Version_History", "Patches")]:
-        try:
-            res = session.get(
-                msm_api,
-                params={"action": "parse", "page": pg, "prop": "text", "format": "json"},
-                timeout=15,
-            )
-            res.raise_for_status()
-            wc = 0
-            soup = BeautifulSoup(res.json()["parse"]["text"]["*"], "html.parser")
-            year_match = re.search(r"\b(202\d)\b", soup.get_text(" ", strip=True))
-            default_year = int(year_match.group(1)) if year_match else datetime.now(timezone.utc).year
+    # 2. MSM Wiki Upcoming Features (only future/scheduled items, ignore TOC links)
+    msm_api = urljoin("https://fandom.com", "api.php")
+    try:
+        res = session.get(
+            msm_api,
+            params={"action": "parse", "page": "Upcoming_Features", "prop": "text", "format": "json"},
+            timeout=15,
+        )
+        res.raise_for_status()
+        wc = 0
+        soup = BeautifulSoup(res.json()["parse"]["text"]["*"], "html.parser")
+        for toc in soup.select("#toc, .toc"):
+            toc.decompose()
 
-            for li in soup.find_all(["li", "tr"]):
-                txt = " ".join(li.get_text(" ", strip=True).split())
-                if len(txt) < 12 or len(txt) > 250:
-                    continue
-                dm = re.search(r"([A-Z][a-z]+\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*\d{4})?)", txt)
-                if not dm:
-                    continue
-                raw_d = dm.group(1)
-                if "," not in raw_d:
-                    raw_d = f"{raw_d}, {default_year}"
-                dt = parse_date_safe(raw_d)
-                if not dt or dt < CUTOFF:
-                    continue
-                summary = re.sub(r"^.*?:\s*", "", txt)[:70].strip(" .:-")
-                if len(summary) < 5:
-                    continue
-                uid = f"msm-wiki-{slug(summary)}-{dt}@megacalendar"
-                if uid not in seen:
-                    seen.add(uid)
-                    wc += 1
-                    ev.append((uid, f"MSM: {summary}", dt, txt[:250]))
-            logs.append(f"MSM Wiki {label}: OK ({wc} events)")
-        except Exception as e:
-            logs.append(f"MSM Wiki {label}: ERROR ({e})")
+        for li in soup.find_all("li"):
+            txt = " ".join(li.get_text(" ", strip=True).split())
+            if len(txt) < 12 or len(txt) > 250:
+                continue
+            m = re.match(r"^([A-Z][a-z]+\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*\d{4})?)\s*:\s*(.+)$", txt)
+            if not m:
+                continue
+            raw_d, summary = m.group(1), m.group(2).strip(" .:-")
+            if "," not in raw_d:
+                raw_d = f"{raw_d}, {now_year}"
+            dt = parse_date_safe(raw_d)
+            if not dt or dt < CUTOFF or len(summary) < 5:
+                continue
+            uid = f"msm-wiki-{slug(summary)}-{dt}@megacalendar"
+            if uid not in seen:
+                seen.add(uid)
+                wc += 1
+                ev.append((uid, f"MSM: {summary[:70]}", dt, txt[:250]))
+        logs.append(f"MSM Wiki Upcoming: OK ({wc} events)")
+    except Exception as e:
+        logs.append(f"MSM Wiki Upcoming: ERROR ({e})")
 
     return ev
 
