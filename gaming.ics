@@ -8,23 +8,12 @@ X-WR-CALDESC:Automated Fortnite, Minecraft Bedrock, and My Singing Monster
 X-WR-CALNAME:Mega Gaming Calendar
 BEGIN:VEVENT
 SUMMARY:Minecraft Bedrock 26.65 Release
-DTSTART;VALUE=DATE:20261116
-DTEND;VALUE=DATE:20261117
-DTSTAMP:20261116T000000Z
-UID:mc-bedrock-26-65@megacalendar
-SEQUENCE:0
-DESCRIPTION:Minecraft Bedrock Edition 26.65 (Minecraft Wiki)
-STATUS:CONFIRMED
-TRANSP:TRANSPARENT
-END:VEVENT
-BEGIN:VEVENT
-SUMMARY:Minecraft Bedrock 26.66 Release
 DTSTART;VALUE=DATE:20261118
 DTEND;VALUE=DATE:20261119
 DTSTAMP:20261118T000000Z
-UID:mc-bedrock-26-66@megacalendar
+UID:mc-bedrock-26-65@megacalendar
 SEQUENCE:0
-DESCRIPTION:Minecraft Bedrock Edition 26.66 (Minecraft Wiki)
+DESCRIPTION:Minecraft Bedrock Edition 26.65 (Minecraft Wiki)
 STATUS:CONFIRMED
 TRANSP:TRANSPARENT
 END:VEVENT
