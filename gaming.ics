@@ -7,17 +7,6 @@ X-WR-CALDESC:Automated Fortnite, Minecraft Bedrock, and My Singing Monster
  s schedule
 X-WR-CALNAME:Mega Gaming Calendar
 BEGIN:VEVENT
-SUMMARY:Minecraft Bedrock 27.0 Release
-DTSTART;VALUE=DATE:20261202
-DTEND;VALUE=DATE:20261203
-DTSTAMP:20261202T000000Z
-UID:mc-bedrock-27-0@megacalendar
-SEQUENCE:0
-DESCRIPTION:Minecraft Bedrock Edition 27.0 (Minecraft Wiki)
-STATUS:CONFIRMED
-TRANSP:TRANSPARENT
-END:VEVENT
-BEGIN:VEVENT
 SUMMARY:Fortnite BR: Chapter 7 Season Treasure Ends
 DTSTART;VALUE=DATE:20261205
 DTEND;VALUE=DATE:20261206
